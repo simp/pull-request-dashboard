@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { deriveReviewStatus, isBotAuthor, mapRollupState, noteKey } from './pr-derive';
-import { DashboardPr, GitHubReview, PrNote } from '../models/pull-request.model';
+import { DashboardPr, GitHubReview, PrNote, PrPin } from '../models/pull-request.model';
 
 /** Result of scanning an org's open PRs. */
 export interface PrScanResult {
@@ -85,6 +85,7 @@ export class PrListService {
     org: string,
     token: string,
     notesByKey: Map<string, PrNote>,
+    pinsByKey: Map<string, PrPin>,
     onPage?: (rows: DashboardPr[], issueCount: number) => void,
   ): Promise<PrScanResult> {
     const q = `org:${org} is:pr is:open`;
@@ -102,7 +103,7 @@ export class PrListService {
       issueCount = data.search.issueCount;
       for (const node of data.search.nodes) {
         if (!node || typeof node.number !== 'number') continue;
-        prs.push(this.mapNode(node, notesByKey));
+        prs.push(this.mapNode(node, notesByKey, pinsByKey));
       }
       onPage?.([...prs], issueCount);
       if (!data.search.pageInfo.hasNextPage) break;
@@ -112,9 +113,14 @@ export class PrListService {
     return { prs, incomplete: issueCount > prs.length };
   }
 
-  private mapNode(node: GqlPrNode, notesByKey: Map<string, PrNote>): DashboardPr {
+  private mapNode(
+    node: GqlPrNode,
+    notesByKey: Map<string, PrNote>,
+    pinsByKey: Map<string, PrPin>,
+  ): DashboardPr {
     const owner = node.repository.owner.login;
     const repo = node.repository.name;
+    const key = noteKey(owner, repo, node.number);
 
     // Feed GitHub's already-collapsed "latest review per reviewer" into our
     // shared review-status derivation, plus the outstanding request count.
@@ -155,7 +161,8 @@ export class PrListService {
       hasReviewer: review.hasReviewer,
       reviewerCount: review.reviewerCount,
       closesIssues: closes,
-      note: notesByKey.get(noteKey(owner, repo, node.number)) ?? null,
+      note: notesByKey.get(key) ?? null,
+      pin: pinsByKey.get(key) ?? null,
       loading: false,
     };
   }

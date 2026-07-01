@@ -37,9 +37,18 @@ export interface PrNote {
   updatedAt: string;
 }
 
-/** Shape of the notes.json file: PR key ("owner/repo#N") -> note. */
+/** A pin marking a PR as important; it sorts to the top for everyone. */
+export interface PrPin {
+  /** Login of whoever pinned it. */
+  author: string;
+  /** ISO timestamp of when it was pinned. */
+  pinnedAt: string;
+}
+
+/** Shape of the notes.json file: PR key ("owner/repo#N") -> note / pin. */
 export interface NotesFile {
   notes: Record<string, PrNote>;
+  pins: Record<string, PrPin>;
 }
 
 /** An issue a PR will auto-close (from GitHub's own closing references). */
@@ -68,6 +77,7 @@ export interface DashboardPr {
   reviewerCount: number;
   closesIssues: ClosingIssueRef[];
   note: PrNote | null;
+  pin: PrPin | null;
   /** True while a row is still being enriched (unused with the GraphQL path,
    * which returns fully-formed rows; kept for template compatibility). */
   loading: boolean;

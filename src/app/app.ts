@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, signal, computed, inject, effect } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
 import { SearchFormComponent } from './components/search-form/search-form.component';
-import { PrListComponent, NoteChange } from './components/pr-list/pr-list.component';
+import { PrListComponent, NoteChange, PinChange } from './components/pr-list/pr-list.component';
 import { getSourceRepositoryUrl } from './config/source-repository-url';
 import { SessionStorageService, SESSION_KEYS } from './services/session-storage.service';
 import { PrListService } from './services/pr-list.service';
@@ -109,7 +109,8 @@ export class App {
       const { incomplete } = await this.prService.scanOpenPrs(
         org,
         token,
-        notes.byKey,
+        notes.notesByKey,
+        notes.pinsByKey,
         (rows: DashboardPr[], issueCount: number) => {
           this.prs.set(rows);
           this.progress.set({ phase: 'Fetching pull requests', done: rows.length, total: issueCount });
@@ -142,5 +143,9 @@ export class App {
 
   onNoteChange(change: NoteChange): void {
     this.patchRow(change.owner, change.repo, change.number, { note: change.note });
+  }
+
+  onPinChange(change: PinChange): void {
+    this.patchRow(change.owner, change.repo, change.number, { pin: change.pin });
   }
 }

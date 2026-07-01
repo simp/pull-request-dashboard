@@ -1,6 +1,16 @@
-import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { NotePanelComponent } from '../note-panel/note-panel.component';
-import { CiStatus, DashboardPr, PrNote, ReviewStatus } from '../../models/pull-request.model';
+import { NotesService } from '../../services/notes.service';
+import { noteKey } from '../../services/pr-derive';
+import { CiStatus, DashboardPr, PrNote, PrPin, ReviewStatus } from '../../models/pull-request.model';
 
 type CiFilter = 'all' | 'success' | 'failure' | 'pending' | 'unknown';
 type ReviewerFilter = 'all' | 'none' | 'reviewed';
@@ -14,6 +24,15 @@ export interface NoteChange {
   number: number;
   /** The saved note, or null when it was deleted. */
   note: PrNote | null;
+}
+
+/** A pin change bubbled up so the owning signal can patch the matching row. */
+export interface PinChange {
+  owner: string;
+  repo: string;
+  number: number;
+  /** The pin, or null when unpinned. */
+  pin: PrPin | null;
 }
 
 @Component({
@@ -30,6 +49,11 @@ export class PrListComponent {
   notesReason = input<string | null>(null);
 
   noteChange = output<NoteChange>();
+  pinChange = output<PinChange>();
+
+  private notes = inject(NotesService);
+  private pinBusy = signal<Set<string>>(new Set());
+  actionError = signal<string | null>(null);
 
   // --- filter state ---
   showBots = signal(false);
@@ -67,6 +91,10 @@ export class PrListComponent {
 
     const key = this.sortKey();
     return [...rows].sort((a, b) => {
+      // Pinned PRs always float to the top, regardless of the chosen sort.
+      const ap = a.pin ? 1 : 0;
+      const bp = b.pin ? 1 : 0;
+      if (ap !== bp) return bp - ap;
       if (key === 'repo') {
         return a.repo.localeCompare(b.repo) || a.number - b.number;
       }
@@ -109,6 +137,34 @@ export class PrListComponent {
 
   onNoteChange(pr: DashboardPr, note: PrNote | null): void {
     this.noteChange.emit({ owner: pr.owner, repo: pr.repo, number: pr.number, note });
+  }
+
+  isPinBusy(pr: DashboardPr): boolean {
+    return this.pinBusy().has(noteKey(pr.owner, pr.repo, pr.number));
+  }
+
+  async togglePin(pr: DashboardPr): Promise<void> {
+    if (!this.notesAvailable()) return;
+    const key = noteKey(pr.owner, pr.repo, pr.number);
+    this.pinBusy.update((s) => new Set(s).add(key));
+    this.actionError.set(null);
+    try {
+      if (pr.pin) {
+        await this.notes.unpin(this.notesRepo(), key, this.token());
+        this.pinChange.emit({ owner: pr.owner, repo: pr.repo, number: pr.number, pin: null });
+      } else {
+        const pin = await this.notes.pin(this.notesRepo(), key, this.token());
+        this.pinChange.emit({ owner: pr.owner, repo: pr.repo, number: pr.number, pin });
+      }
+    } catch (e: unknown) {
+      this.actionError.set(e instanceof Error ? e.message : 'Failed to update pin.');
+    } finally {
+      this.pinBusy.update((s) => {
+        const next = new Set(s);
+        next.delete(key);
+        return next;
+      });
+    }
   }
 
   // --- presentation helpers ---

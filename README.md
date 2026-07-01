@@ -22,6 +22,7 @@ to a single `notes.json` in the dedicated notes repository (see below).
 | **Reviewer** — approved / changes requested / commented / requested / none | the PR's reviews + requested reviewers |
 | **Closes issue** | GitHub's own closing references (catches keyword *and* UI-linked issues) |
 | **Notes** | a shared quick note (dropdown), stored in `notes.json` — editable and deletable |
+| **Pin** | pin important PRs to the top; the pin shows who pinned it. Shared via `notes.json` |
 | **Author / bot** | bot PRs (Dependabot, Renovate, …) are collapsed behind a toggle by default |
 
 Filter by CI state, reviewer state, notes, or free text; sort by recently-updated, newest, or
@@ -34,6 +35,10 @@ Notes are stored as a single **`notes.json`** in a dedicated **notes repository*
 `simp/pull-request-dashboard` — this repo itself). Each PR has at most one quick note, keyed by
 `owner/repo#N`; it's shown in a dropdown, is editable, and can be deleted. Saving/deleting commits
 the file via the GitHub Contents API — no per-PR issues, git history is the audit trail, no backend.
+
+**Pins** live in the same `notes.json` (a `pins` section keyed the same way). Pinning records who
+pinned it and floats the PR to the top of the list for everyone; pinning/unpinning needs the same
+Contents:write access as notes.
 
 - **Reading** notes only needs a token that can read the notes repo.
 - **Saving/deleting** a note needs a token with **Contents: write** on the notes repo. A read-only
