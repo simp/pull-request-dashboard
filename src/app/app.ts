@@ -6,11 +6,9 @@ import { getSourceRepositoryUrl } from './config/source-repository-url';
 import { SessionStorageService, SESSION_KEYS } from './services/session-storage.service';
 import { PrListService } from './services/pr-list.service';
 import { NotesService } from './services/notes.service';
-import { noteKey } from './services/pr-derive';
-import { DashboardPr, GitHubPullListItem } from './models/pull-request.model';
+import { DashboardPr } from './models/pull-request.model';
 
 const DEFAULT_NOTES_REPO = 'simp/pull-request-dashboard';
-const BATCH = 8;
 
 @Component({
   selector: 'app-root',
@@ -101,66 +99,26 @@ export class App {
     this.storage.set(SESSION_KEYS.notesRepo, notesRepo);
 
     try {
-      // Discover repos with open PRs + load all note threads, in parallel.
-      this.progress.set({ phase: 'Discovering repositories', done: 0, total: 0 });
-      const [discovery, notes] = await Promise.all([
-        this.prService.discoverReposWithOpenPrs(org, token),
-        this.notesService.loadAll(notesRepo, token),
-      ]);
+      // Load shared notes first (one file), then stream PRs in via GraphQL.
+      this.progress.set({ phase: 'Loading notes', done: 0, total: 0 });
+      const notes = await this.notesService.loadAll(notesRepo, token);
       this.notesAvailable.set(notes.available);
       this.notesReason.set(notes.reason ?? null);
-      if (discovery.incomplete) {
+
+      this.progress.set({ phase: 'Fetching pull requests', done: 0, total: 0 });
+      const { incomplete } = await this.prService.scanOpenPrs(
+        org,
+        token,
+        notes.byKey,
+        (rows: DashboardPr[], issueCount: number) => {
+          this.prs.set(rows);
+          this.progress.set({ phase: 'Fetching pull requests', done: rows.length, total: issueCount });
+        },
+      );
+      if (incomplete) {
         this.searchWarning.set(
           'The org has more than 1000 open PRs — GitHub search is capped, so some may be missing.',
         );
-      }
-
-      // Phase 1: list open PRs per repo → seed base rows (fast, no per-PR calls).
-      this.progress.set({ phase: 'Listing pull requests', done: 0, total: discovery.repos.length });
-      const rows: DashboardPr[] = [];
-      const rawByKey = new Map<string, GitHubPullListItem>();
-      for (let i = 0; i < discovery.repos.length; i += BATCH) {
-        const batch = discovery.repos.slice(i, i + BATCH);
-        const lists = await Promise.all(
-          batch.map(async (r) => ({
-            r,
-            pulls: await this.prService.listOpenPulls(r.owner, r.repo, token).catch(() => []),
-          })),
-        );
-        for (const { r, pulls } of lists) {
-          for (const pull of pulls) {
-            const row = this.prService.toBaseRow(r.owner, r.repo, pull);
-            const key = noteKey(r.owner, r.repo, pull.number);
-            row.note = notes.byKey.get(key) ?? null;
-            rawByKey.set(key, pull);
-            rows.push(row);
-          }
-        }
-        this.prs.set([...rows]);
-        this.progress.update((p) => ({ ...p, done: Math.min(p.done + batch.length, p.total) }));
-      }
-
-      // Phase 2: enrich each PR with review state + CI.
-      this.progress.set({ phase: 'Fetching CI & reviews', done: 0, total: rows.length });
-      for (let i = 0; i < rows.length; i += BATCH) {
-        const batch = rows.slice(i, i + BATCH);
-        await Promise.all(
-          batch.map(async (row) => {
-            const raw = rawByKey.get(noteKey(row.owner, row.repo, row.number));
-            const [review, ci] = await Promise.all([
-              raw
-                ? this.prService.enrichReviews(row.owner, row.repo, raw, token)
-                : Promise.resolve(null),
-              this.prService.ciForSha(row.owner, row.repo, row.headSha, token),
-            ]);
-            this.patchRow(row.owner, row.repo, row.number, {
-              ci,
-              loading: false,
-              ...(review ?? {}),
-            });
-          }),
-        );
-        this.progress.update((p) => ({ ...p, done: Math.min(p.done + batch.length, p.total) }));
       }
     } catch (e: unknown) {
       this.error.set(e instanceof Error ? e.message : 'An unknown error occurred.');
@@ -183,6 +141,6 @@ export class App {
   }
 
   onNoteChange(change: NoteChange): void {
-    this.patchRow(change.owner, change.repo, change.number, { note: change.ref });
+    this.patchRow(change.owner, change.repo, change.number, { note: change.note });
   }
 }

@@ -139,13 +139,13 @@
 
             @if (pr.closesIssues.length > 0) {
               <a
-                [href]="issuesUrl(pr)"
+                [href]="pr.closesIssues[0].url"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="px-2 py-1 rounded-md border border-violet-500/30 bg-violet-500/10 text-violet-500 text-xs font-medium"
-                [title]="'Closes issue(s): ' + pr.closesIssues.join(', ')"
+                [title]="'Closes issue(s): ' + closesNumbers(pr)"
               >
-                Closes #{{ pr.closesIssues[0] }}@if (pr.closesIssues.length > 1) { <span>+{{ pr.closesIssues.length - 1 }}</span> }
+                Closes #{{ pr.closesIssues[0].number }}@if (pr.closesIssues.length > 1) { <span>+{{ pr.closesIssues.length - 1 }}</span> }
               </a>
             } @else {
               <span class="px-2 py-1 rounded-md border border-edge bg-ghost text-ink-3 text-xs">No linked issue</span>

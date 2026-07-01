@@ -28,7 +28,7 @@ NG_APP_SOURCE_REPOSITORY_URL=https://github.com/your-org/your-repo npm start
 
 ## Architecture
 
-This is an Angular 21 standalone application showing every open pull request across a GitHub org, with CI status, reviewer status, closing-issue links, and shared notes (stored as GitHub issues in a dedicated notes repo). It uses Signals for state management, Tailwind CSS 4 for styling, and Vitest for unit tests. It is read-only except for writing note issues to the notes repo.
+This is an Angular 21 standalone application showing every open pull request across a GitHub org, with CI status, reviewer status, closing-issue links, and shared quick notes (stored in a single `notes.json` in a dedicated notes repo). PR data is fetched with one paginated GitHub GraphQL `search` query (not per-PR REST calls). It uses Signals for state management, Tailwind CSS 4 for styling, and Vitest for unit tests. It is read-only except for writing `notes.json` to the notes repo.
 
 ## Angular & TypeScript Rules
 

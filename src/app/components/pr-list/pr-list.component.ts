@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
 import { NotePanelComponent } from '../note-panel/note-panel.component';
-import { CiStatus, DashboardPr, PrNoteRef, ReviewStatus } from '../../models/pull-request.model';
+import { CiStatus, DashboardPr, PrNote, ReviewStatus } from '../../models/pull-request.model';
 
 type CiFilter = 'all' | 'success' | 'failure' | 'pending' | 'unknown';
 type ReviewerFilter = 'all' | 'none' | 'reviewed';
@@ -12,7 +12,8 @@ export interface NoteChange {
   owner: string;
   repo: string;
   number: number;
-  ref: PrNoteRef;
+  /** The saved note, or null when it was deleted. */
+  note: PrNote | null;
 }
 
 @Component({
@@ -106,8 +107,8 @@ export class PrListComponent {
     this.sortKey.set((event.target as HTMLSelectElement).value as SortKey);
   }
 
-  onNoteChange(pr: DashboardPr, ref: PrNoteRef): void {
-    this.noteChange.emit({ owner: pr.owner, repo: pr.repo, number: pr.number, ref });
+  onNoteChange(pr: DashboardPr, note: PrNote | null): void {
+    this.noteChange.emit({ owner: pr.owner, repo: pr.repo, number: pr.number, note });
   }
 
   // --- presentation helpers ---
@@ -152,7 +153,7 @@ export class PrListComponent {
     }
   }
 
-  issuesUrl(pr: DashboardPr): string {
-    return `https://github.com/${pr.owner}/${pr.repo}/issues/${pr.closesIssues[0]}`;
+  closesNumbers(pr: DashboardPr): string {
+    return pr.closesIssues.map((i) => '#' + i.number).join(', ');
   }
 }

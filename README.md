@@ -6,8 +6,10 @@ stays easy to see, per PR: **is CI passing, has anyone reviewed it, does it clos
 and **why is it still open** (via shared notes).
 
 It is a client-side Angular app (no backend). It authenticates with a GitHub Personal Access
-Token entered in the browser and reads PR state directly from the GitHub API. The only writes it
-ever makes are **notes** — and only to the dedicated notes repository (see below).
+Token entered in the browser and reads all PR state in **one GraphQL query per 100 PRs** (CI
+rollup, review state, closing-issue links, author — all inline), so a full org scan costs a
+handful of requests rather than hundreds. The only writes it ever makes are **notes** — and only
+to a single `notes.json` in the dedicated notes repository (see below).
 
 > Modeled on the sibling [`simp/modernization-dashboard`](https://github.com/simp/modernization-dashboard)
 > (same Angular 21 + Tailwind 4 + GitHub Pages stack).
@@ -18,8 +20,8 @@ ever makes are **notes** — and only to the dedicated notes repository (see bel
 |--------|--------|
 | **CI** — passing / failing / running / none | check-runs on the PR's head commit |
 | **Reviewer** — approved / changes requested / commented / requested / none | the PR's reviews + requested reviewers |
-| **Closes issue** | closing keywords (`closes #N`, …) parsed from the PR title + body |
-| **Notes** | a shared, threaded note stored as a GitHub issue in the notes repo |
+| **Closes issue** | GitHub's own closing references (catches keyword *and* UI-linked issues) |
+| **Notes** | a shared quick note (dropdown), stored in `notes.json` — editable and deletable |
 | **Author / bot** | bot PRs (Dependabot, Renovate, …) are collapsed behind a toggle by default |
 
 Filter by CI state, reviewer state, notes, or free text; sort by recently-updated, newest, or
@@ -28,22 +30,25 @@ no reviewer.
 
 ## Notes (the one thing that writes)
 
-Notes are stored as **GitHub Issues** in a dedicated **notes repository** (default:
-`simp/pull-request-dashboard` — this repo itself). Each PR's notes live in one tracking issue
-titled `note: owner/repo#N` and labelled `pr-note`; the issue body is the first note and each
-comment is a further note. This keeps everything on GitHub with a free audit trail and no backend.
+Notes are stored as a single **`notes.json`** in a dedicated **notes repository** (default:
+`simp/pull-request-dashboard` — this repo itself). Each PR has at most one quick note, keyed by
+`owner/repo#N`; it's shown in a dropdown, is editable, and can be deleted. Saving/deleting commits
+the file via the GitHub Contents API — no per-PR issues, git history is the audit trail, no backend.
 
 - **Reading** notes only needs a token that can read the notes repo.
-- **Adding** a note needs a token with **Issues: write** on the notes repo. A read-only token can
-  still browse notes; the "Add note" action will explain if it lacks write access.
+- **Saving/deleting** a note needs a token with **Contents: write** on the notes repo. A read-only
+  token can still view notes; the save/delete action explains if it lacks write access.
+- Concurrent edits are last-write-wins; on a stale-file conflict the app reloads and retries once.
 - If the notes repo doesn't exist yet, the dashboard still works — notes are simply disabled with
   a banner until the repo is created.
 
 ## GitHub token
 
-- **Fine-grained PAT** (recommended): `Metadata: Read`, `Pull requests: Read`, `Checks: Read`,
-  `Contents: Read`, and — to add notes — `Issues: Read and write` scoped to the notes repo.
-- **Classic PAT**: `repo` covers everything (read PRs/CI + write note issues).
+No `Actions`/`workflow` scope is needed — CI comes from the check/status rollup, not Actions data.
+
+- **Fine-grained PAT** (recommended): `Metadata: Read`, `Pull requests: Read`, `Checks: Read`, and
+  — to add notes — `Contents: Read and write` scoped to the notes repo.
+- **Classic PAT**: `repo` covers everything (read PRs/CI + write `notes.json`).
 
 The token is held in session storage only and is cleared when the tab closes.
 
@@ -65,12 +70,11 @@ The site is fully static; no secrets are stored — each viewer supplies their o
 
 ## Architecture
 
-- `services/pr-list.service.ts` — read-only GitHub client: discovers repos with open PRs, lists
-  each repo's PRs, and enriches them with review state + CI.
-- `services/notes.service.ts` — reads/writes note threads as GitHub issues in the notes repo.
-- `services/pr-derive.ts` — pure helpers (bot detection, review-status roll-up, note-key mapping),
-  unit-tested.
-- `services/issue-links.ts` — parses closing-issue references from PR text (unit-tested).
+- `services/pr-list.service.ts` — read-only GitHub GraphQL client: one paginated `search` query
+  returns every open PR fully formed (CI rollup, reviews, closing issues, author/bot).
+- `services/notes.service.ts` — reads/writes the shared `notes.json` via the Contents API.
+- `services/pr-derive.ts` — pure helpers (bot detection, review-status roll-up, CI-rollup mapping,
+  note key), unit-tested.
 - `components/pr-list/` — toolbar (filters/sort/summary) + the PR rows.
-- `components/note-panel/` — the expandable per-PR notes widget.
-- `app.ts` — orchestrates discovery → list → enrich, and applies note updates.
+- `components/note-panel/` — the per-PR quick-note dropdown (view / edit / delete).
+- `app.ts` — loads notes, streams the PR scan into the table, and applies note updates.

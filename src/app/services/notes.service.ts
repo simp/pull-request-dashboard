@@ -1,38 +1,34 @@
 import { Injectable } from '@angular/core';
-import { formatNoteTitle, parseNoteTitle } from './pr-derive';
-import {
-  GitHubIssue,
-  GitHubIssueComment,
-  NoteEntry,
-  PrNoteRef,
-  PrNoteThread,
-} from '../models/pull-request.model';
+import { NotesFile, PrNote } from '../models/pull-request.model';
 
-/** Outcome of loading all note threads from the dashboard's notes repo. */
+/** Outcome of loading notes.json from the dashboard's notes repo. */
 export interface NotesLoad {
   /** False if the notes repo doesn't exist / isn't readable — notes stay disabled. */
   available: boolean;
-  /** noteKey ("owner/repo#number") -> pointer to that PR's tracking issue. */
-  byKey: Map<string, PrNoteRef>;
+  /** PR key ("owner/repo#N") -> note. */
+  byKey: Map<string, PrNote>;
   /** Human-readable reason when unavailable. */
   reason?: string;
 }
 
+const NOTES_PATH = 'notes.json';
+
 /**
- * Shared notes, stored as GitHub Issues in the dashboard's own repo. Each PR's
- * notes live in one tracking issue titled `note: owner/repo#N` (labelled
- * `pr-note`); the issue body is the first note and each comment is a further
- * note. Reads only need the notes repo to be public/readable; writes need a
- * token with Issues:write on that repo.
+ * Shared quick-notes for PRs, stored as a single `notes.json` in the dashboard's
+ * repo (no per-PR issues). A note is one entry keyed by "owner/repo#N"; editing
+ * replaces it and deleting removes it. Reads only need the repo to be readable;
+ * writes need a token with Contents:write on the notes repo.
  *
- * Threads are identified by title prefix (not the label) so reads stay correct
- * even if the label was never created — the label is applied best-effort purely
- * so the issues are easy to browse on GitHub.
+ * The service caches the file's blob SHA between edits so updates are atomic
+ * commits; on a stale-SHA conflict (409) it reloads once and retries.
  */
 @Injectable({ providedIn: 'root' })
 export class NotesService {
   private readonly base = 'https://api.github.com';
-  private readonly label = 'pr-note';
+
+  /** Per-repo cache of the parsed file + its blob SHA (null = file absent). */
+  private cache = new Map<string, { notes: Record<string, PrNote>; sha: string | null }>();
+  private viewerLogin: string | null = null;
 
   private splitRepo(notesRepo: string): { owner: string; repo: string } | null {
     const parts = notesRepo.trim().split('/');
@@ -48,163 +44,164 @@ export class NotesService {
     return { ...this.readHeaders(token), 'Content-Type': 'application/json' };
   }
 
-  /** Load every note thread in the notes repo, keyed by PR. */
+  /** Load notes.json, populating the cache. */
   async loadAll(notesRepo: string, token: string): Promise<NotesLoad> {
     const target = this.splitRepo(notesRepo);
     if (!target) {
       return { available: false, byKey: new Map(), reason: `Invalid notes repo "${notesRepo}".` };
     }
-    const byKey = new Map<string, PrNoteRef>();
-    for (let page = 1; page <= 10; page++) {
-      const url =
-        `${this.base}/repos/${target.owner}/${target.repo}/issues` +
-        `?state=all&per_page=100&page=${page}`;
-      const res = await fetch(url, { headers: this.readHeaders(token) });
-      if (res.status === 404) {
-        return {
-          available: false,
-          byKey: new Map(),
-          reason: `Notes repo "${notesRepo}" not found — notes are disabled until it exists.`,
-        };
-      }
-      if (!res.ok) {
-        return { available: false, byKey: new Map(), reason: `Could not read notes: ${res.status}.` };
-      }
-      const issues = (await res.json()) as GitHubIssue[];
-      for (const issue of issues) {
-        if (issue.pull_request) continue; // the issues endpoint also returns PRs
-        const parsed = parseNoteTitle(issue.title);
-        if (!parsed) continue;
-        byKey.set(parsed.key, {
-          issueNumber: issue.number,
-          issueUrl: issue.html_url,
-          noteCount: 1 + (issue.comments ?? 0),
-        });
-      }
-      if (issues.length < 100) break;
+
+    // Confirm the repo exists (distinguishes "no repo" from "no notes file yet").
+    const repoRes = await fetch(`${this.base}/repos/${target.owner}/${target.repo}`, {
+      headers: this.readHeaders(token),
+    });
+    if (repoRes.status === 404) {
+      return {
+        available: false,
+        byKey: new Map(),
+        reason: `Notes repo "${notesRepo}" not found — notes are disabled until it exists.`,
+      };
     }
-    return { available: true, byKey };
+    if (!repoRes.ok) {
+      return { available: false, byKey: new Map(), reason: `Could not read notes repo: ${repoRes.status}.` };
+    }
+
+    const fileRes = await fetch(
+      `${this.base}/repos/${target.owner}/${target.repo}/contents/${NOTES_PATH}`,
+      { headers: this.readHeaders(token) },
+    );
+
+    if (fileRes.status === 404) {
+      // Repo exists but no notes yet — writable, just empty.
+      this.cache.set(notesRepo, { notes: {}, sha: null });
+      return { available: true, byKey: new Map() };
+    }
+    if (!fileRes.ok) {
+      return { available: false, byKey: new Map(), reason: `Could not read notes.json: ${fileRes.status}.` };
+    }
+
+    const payload = (await fileRes.json()) as { content: string; sha: string };
+    const notes = this.parseFile(payload.content);
+    this.cache.set(notesRepo, { notes, sha: payload.sha });
+    return { available: true, byKey: new Map(Object.entries(notes)) };
   }
 
-  /** Load a single PR's full note thread (issue body + comments). */
-  async loadThread(notesRepo: string, issueNumber: number, token: string): Promise<PrNoteThread> {
-    const target = this.splitRepo(notesRepo);
-    if (!target) throw new Error(`Invalid notes repo "${notesRepo}".`);
+  /** Create or replace a PR's note. Returns the saved note. Needs write access. */
+  async upsertNote(
+    notesRepo: string,
+    key: string,
+    body: string,
+    token: string,
+  ): Promise<PrNote> {
+    const author = await this.resolveViewer(token);
+    const note: PrNote = { body, author, updatedAt: new Date().toISOString() };
+    await this.mutate(notesRepo, token, `Update note for ${key}`, (notes) => {
+      notes[key] = note;
+    });
+    return note;
+  }
 
-    const issue = await this.getJson<GitHubIssue>(
-      `${this.base}/repos/${target.owner}/${target.repo}/issues/${issueNumber}`,
-      token,
-    );
-    const comments = await this.getJson<GitHubIssueComment[]>(
-      `${this.base}/repos/${target.owner}/${target.repo}/issues/${issueNumber}/comments?per_page=100`,
-      token,
-    );
-
-    const entries: NoteEntry[] = [];
-    if (issue.body && issue.body.trim()) {
-      entries.push({
-        author: issue.user?.login ?? 'unknown',
-        body: issue.body,
-        createdAt: issue.created_at,
-        url: issue.html_url,
-      });
-    }
-    for (const c of comments) {
-      entries.push({
-        author: c.user?.login ?? 'unknown',
-        body: c.body,
-        createdAt: c.created_at,
-        url: c.html_url,
-      });
-    }
-    return { issueNumber, issueUrl: issue.html_url, entries };
+  /** Delete a PR's note. No-op if it doesn't exist. Needs write access. */
+  async deleteNote(notesRepo: string, key: string, token: string): Promise<void> {
+    await this.mutate(notesRepo, token, `Delete note for ${key}`, (notes) => {
+      delete notes[key];
+    });
   }
 
   /**
-   * Add a note for a PR. Creates the tracking issue on the first note, otherwise
-   * appends a comment. Returns the updated pointer. Requires a write-scoped token.
+   * Apply `edit` to the notes map and commit it. Retries once on a stale-SHA
+   * conflict by reloading the freshest file first.
    */
-  async addNote(
+  private async mutate(
     notesRepo: string,
-    pr: { owner: string; repo: string; number: number; title: string; html_url: string },
-    existing: PrNoteRef | null,
-    body: string,
     token: string,
-  ): Promise<PrNoteRef> {
+    message: string,
+    edit: (notes: Record<string, PrNote>) => void,
+  ): Promise<void> {
     const target = this.splitRepo(notesRepo);
     if (!target) throw new Error(`Invalid notes repo "${notesRepo}".`);
 
-    if (existing) {
-      await this.post(
-        `${this.base}/repos/${target.owner}/${target.repo}/issues/${existing.issueNumber}/comments`,
-        { body },
-        token,
-      );
-      return { ...existing, noteCount: existing.noteCount + 1 };
-    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const current = this.cache.get(notesRepo) ?? { notes: {}, sha: null };
+      const notes = { ...current.notes };
+      edit(notes);
 
-    await this.ensureLabel(target.owner, target.repo, token);
-    const issueBody =
-      `${body}\n\n---\n_Note thread for PR ${pr.owner}/${pr.repo}#${pr.number}: ${pr.html_url}_`;
-    const created = await this.post<GitHubIssue>(
-      `${this.base}/repos/${target.owner}/${target.repo}/issues`,
-      {
-        title: formatNoteTitle(pr.owner, pr.repo, pr.number),
-        body: issueBody,
-        labels: [this.label],
-      },
-      token,
-    );
-    return { issueNumber: created.number, issueUrl: created.html_url, noteCount: 1 };
-  }
-
-  /** Create the `pr-note` label if missing. Best-effort — never throws. */
-  private async ensureLabel(owner: string, repo: string, token: string): Promise<void> {
-    try {
-      const res = await fetch(`${this.base}/repos/${owner}/${repo}/labels`, {
-        method: 'POST',
+      const url = `${this.base}/repos/${target.owner}/${target.repo}/contents/${NOTES_PATH}`;
+      const res = await fetch(url, {
+        method: 'PUT',
         headers: this.writeHeaders(token),
         body: JSON.stringify({
-          name: this.label,
-          color: 'fbca04',
-          description: 'Dashboard note thread for a pull request',
+          message,
+          content: this.toBase64(JSON.stringify({ notes } satisfies NotesFile, null, 2) + '\n'),
+          ...(current.sha ? { sha: current.sha } : {}),
         }),
       });
-      // 201 created, 422 already-exists, 403 no-write — all fine to ignore.
-      void res;
-    } catch {
-      /* label is cosmetic; ignore failures */
-    }
-  }
 
-  private async getJson<T>(url: string, token: string): Promise<T> {
-    const res = await fetch(url, { headers: this.readHeaders(token) });
-    if (!res.ok) throw new Error(`GET ${url} failed: ${res.status}`);
-    return (await res.json()) as T;
-  }
-
-  private async post<T>(url: string, payload: unknown, token: string): Promise<T> {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: this.writeHeaders(token),
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      let msg = `Write failed: ${res.status}`;
-      if (res.status === 403 || res.status === 404) {
-        msg =
-          'Could not write the note. Your token needs Issues:write access to the ' +
-          'notes repo (a read-only token can browse notes but not add them).';
-      } else {
-        try {
-          const body = (await res.json()) as { message?: string };
-          if (body.message) msg = body.message;
-        } catch {
-          /* non-JSON body */
-        }
+      if (res.ok) {
+        const result = (await res.json()) as { content: { sha: string } };
+        this.cache.set(notesRepo, { notes, sha: result.content.sha });
+        return;
       }
-      throw new Error(msg);
+      if (res.status === 409 && attempt === 0) {
+        // Someone else committed first — reload the latest and retry.
+        await this.loadAll(notesRepo, token);
+        continue;
+      }
+      throw new Error(await this.writeError(res));
     }
-    return (await res.json()) as T;
+  }
+
+  private async resolveViewer(token: string): Promise<string> {
+    if (this.viewerLogin) return this.viewerLogin;
+    try {
+      const res = await fetch(`${this.base}/user`, { headers: this.readHeaders(token) });
+      if (res.ok) {
+        const user = (await res.json()) as { login: string };
+        this.viewerLogin = user.login;
+        return user.login;
+      }
+    } catch {
+      /* fall through */
+    }
+    return 'unknown';
+  }
+
+  private parseFile(base64: string): Record<string, PrNote> {
+    try {
+      const parsed = JSON.parse(this.fromBase64(base64)) as Partial<NotesFile>;
+      return parsed.notes ?? {};
+    } catch {
+      return {};
+    }
+  }
+
+  private async writeError(res: Response): Promise<string> {
+    if (res.status === 403 || res.status === 404) {
+      return (
+        'Could not save the note. Your token needs Contents:write access to the ' +
+        'notes repo (a read-only token can view notes but not add or delete them).'
+      );
+    }
+    try {
+      const body = (await res.json()) as { message?: string };
+      if (body.message) return body.message;
+    } catch {
+      /* non-JSON body */
+    }
+    return `Save failed: ${res.status}`;
+  }
+
+  // UTF-8-safe base64 (btoa/atob only handle Latin-1).
+  private toBase64(s: string): string {
+    const bytes = new TextEncoder().encode(s);
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin);
+  }
+
+  private fromBase64(b64: string): string {
+    const bin = atob(b64.replace(/\s/g, ''));
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
   }
 }

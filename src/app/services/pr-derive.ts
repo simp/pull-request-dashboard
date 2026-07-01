@@ -3,7 +3,26 @@
  * fields. Kept free of Angular/HTTP so they can be unit-tested in isolation.
  */
 
-import { GitHubReview, GitHubTeam, GitHubUser, ReviewStatus } from '../models/pull-request.model';
+import { CiStatus, GitHubReview, GitHubTeam, GitHubUser, ReviewStatus } from '../models/pull-request.model';
+
+/**
+ * Map GraphQL `statusCheckRollup.state` to our CI status. The rollup folds
+ * check-runs + commit statuses into one value, so no per-PR CI call is needed.
+ */
+export function mapRollupState(state: string | null | undefined): CiStatus {
+  switch (state) {
+    case 'SUCCESS':
+      return 'success';
+    case 'FAILURE':
+    case 'ERROR':
+      return 'failure';
+    case 'PENDING':
+    case 'EXPECTED':
+      return 'pending';
+    default:
+      return 'unknown';
+  }
+}
 
 /** Bot logins we collapse behind the "show bots" toggle by default. */
 const BOT_LOGIN_RE = /^(?:dependabot|renovate|renovate-bot|github-actions|mergify|codecov)(?:\[bot\])?$/i;
@@ -82,27 +101,9 @@ export function deriveReviewStatus(
   };
 }
 
-// --- Note key <-> issue title mapping ---
+// --- Note key ---
 
-/** Stable per-PR key used to look a note thread up by PR. */
+/** Stable per-PR key used to index a note in notes.json ("owner/repo#N"). */
 export function noteKey(owner: string, repo: string, prNumber: number): string {
   return `${owner}/${repo}#${prNumber}`;
-}
-
-/** Title given to the tracking issue that holds a PR's notes. */
-export function formatNoteTitle(owner: string, repo: string, prNumber: number): string {
-  return `note: ${noteKey(owner, repo, prNumber)}`;
-}
-
-const NOTE_TITLE_RE = /^note:\s*([\w.-]+)\/([\w.-]+)#(\d+)\s*$/;
-
-/** Parse a tracking-issue title back into its PR key, or null if it isn't one. */
-export function parseNoteTitle(
-  title: string,
-): { owner: string; repo: string; number: number; key: string } | null {
-  const m = NOTE_TITLE_RE.exec(title);
-  if (!m) return null;
-  const [, owner, repo, num] = m;
-  const number = Number(num);
-  return { owner, repo, number, key: noteKey(owner, repo, number) };
 }

@@ -1,154 +1,181 @@
-import { Injectable, inject } from '@angular/core';
-import { GitHubSearchService } from './github-search.service';
-import { parseClosingIssueRefs } from './issue-links';
-import { deriveReviewStatus, isBotAuthor } from './pr-derive';
-import {
-  CiStatus,
-  DashboardPr,
-  GitHubCheckRunsResponse,
-  GitHubPullListItem,
-  GitHubReview,
-} from '../models/pull-request.model';
+import { Injectable } from '@angular/core';
+import { deriveReviewStatus, isBotAuthor, mapRollupState, noteKey } from './pr-derive';
+import { DashboardPr, GitHubReview, PrNote } from '../models/pull-request.model';
 
-/** Org repos that currently have at least one open PR. */
-export interface RepoDiscovery {
-  /** "owner/repo" identifiers. */
-  repos: { owner: string; repo: string }[];
-  /** True if the org-wide PR search hit GitHub's 1000-result cap. */
+/** Result of scanning an org's open PRs. */
+export interface PrScanResult {
+  prs: DashboardPr[];
+  /** True if the org has more open PRs than GitHub search will return (1000). */
   incomplete: boolean;
 }
 
+// --- GraphQL response shapes (only the fields we request) ---
+
+interface GqlActor {
+  login: string;
+  __typename: string;
+}
+interface GqlPrNode {
+  number: number;
+  title: string;
+  url: string;
+  isDraft: boolean;
+  createdAt: string;
+  updatedAt: string;
+  author: GqlActor | null;
+  repository: { name: string; owner: { login: string } };
+  labels: { nodes: { name: string }[] } | null;
+  reviewRequests: { totalCount: number } | null;
+  latestReviews: { nodes: ({ state: string; author: { login: string } | null } | null)[] } | null;
+  commits: {
+    nodes: ({ commit: { oid: string; statusCheckRollup: { state: string } | null } } | null)[];
+  } | null;
+  closingIssuesReferences: { nodes: ({ number: number; url: string } | null)[] } | null;
+}
+interface GqlSearchResponse {
+  search: {
+    issueCount: number;
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
+    nodes: (GqlPrNode | null)[];
+  };
+}
+
 /**
- * READ-ONLY GitHub client for enumerating open PRs across an org and enriching
- * each with CI + review state. Mirrors the GET-only posture of the rest of the
- * app: no method here mutates a repository. (Note writes live in NotesService.)
+ * One GraphQL query returns everything the dashboard needs per PR — CI rollup,
+ * review decision inputs, closing-issue references, author/bot — so scanning the
+ * whole org costs ~1 request per 100 PRs instead of ~2 REST calls per PR. It
+ * only reads; the sole writer in the app is NotesService (notes.json).
  */
+const SEARCH_QUERY = `
+  query($q: String!, $after: String) {
+    search(query: $q, type: ISSUE, first: 100, after: $after) {
+      issueCount
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        ... on PullRequest {
+          number
+          title
+          url
+          isDraft
+          createdAt
+          updatedAt
+          author { login __typename }
+          repository { name owner { login } }
+          labels(first: 20) { nodes { name } }
+          reviewRequests(first: 1) { totalCount }
+          latestReviews(first: 30) { nodes { state author { login } } }
+          commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+          closingIssuesReferences(first: 10) { nodes { number url } }
+        }
+      }
+    }
+  }
+`;
+
 @Injectable({ providedIn: 'root' })
 export class PrListService {
-  private readonly base = 'https://api.github.com';
-  private search = inject(GitHubSearchService);
+  private readonly endpoint = 'https://api.github.com/graphql';
 
-  private headers(token: string): HeadersInit {
-    return { Accept: 'application/vnd.github+json', Authorization: `token ${token}` };
-  }
+  /**
+   * Scan all open PRs in an org. `notesByKey` supplies any existing note per PR
+   * (attached as rows are built); `onPage` is called after each page so the UI
+   * can stream results.
+   */
+  async scanOpenPrs(
+    org: string,
+    token: string,
+    notesByKey: Map<string, PrNote>,
+    onPage?: (rows: DashboardPr[], issueCount: number) => void,
+  ): Promise<PrScanResult> {
+    const q = `org:${org} is:pr is:open`;
+    const prs: DashboardPr[] = [];
+    let after: string | null = null;
+    let issueCount = 0;
 
-  private async getJson<T>(url: string, token: string): Promise<T> {
-    const res = await fetch(url, { headers: this.headers(token) });
-    if (!res.ok) throw new Error(`GET ${url} failed: ${res.status}`);
-    return (await res.json()) as T;
-  }
-
-  /** Find every repo in the org that has an open PR, via the search API. */
-  async discoverReposWithOpenPrs(org: string, token: string): Promise<RepoDiscovery> {
-    const result = await this.search.fetchAllSearchItems(`org:${org} is:pr is:open`, token);
-    const seen = new Map<string, { owner: string; repo: string }>();
-    for (const it of result.items) {
-      const { owner, repo } = this.parseRepoUrl(it.repository_url);
-      if (owner && repo) seen.set(`${owner}/${repo}`, { owner, repo });
+    // GitHub search caps at 1000 results (10 pages of 100); 12 is a safety bound.
+    for (let page = 0; page < 12; page++) {
+      const data: GqlSearchResponse = await this.graphql<GqlSearchResponse>(
+        SEARCH_QUERY,
+        { q, after },
+        token,
+      );
+      issueCount = data.search.issueCount;
+      for (const node of data.search.nodes) {
+        if (!node || typeof node.number !== 'number') continue;
+        prs.push(this.mapNode(node, notesByKey));
+      }
+      onPage?.([...prs], issueCount);
+      if (!data.search.pageInfo.hasNextPage) break;
+      after = data.search.pageInfo.endCursor;
     }
-    return { repos: [...seen.values()], incomplete: result.incompleteResults };
+
+    return { prs, incomplete: issueCount > prs.length };
   }
 
-  /** GET a repo's open PRs (base fields for every open PR, paginated). */
-  async listOpenPulls(owner: string, repo: string, token: string): Promise<GitHubPullListItem[]> {
-    const all: GitHubPullListItem[] = [];
-    for (let page = 1; page <= 5; page++) {
-      const url = `${this.base}/repos/${owner}/${repo}/pulls?state=open&per_page=100&page=${page}`;
-      const batch = await this.getJson<GitHubPullListItem[]>(url, token);
-      all.push(...batch);
-      if (batch.length < 100) break;
-    }
-    return all;
-  }
+  private mapNode(node: GqlPrNode, notesByKey: Map<string, PrNote>): DashboardPr {
+    const owner = node.repository.owner.login;
+    const repo = node.repository.name;
 
-  /** Build a dashboard row from a PR list item — no further network calls. */
-  toBaseRow(owner: string, repo: string, pr: GitHubPullListItem): DashboardPr {
-    const closes = parseClosingIssueRefs(`${pr.title}\n${pr.body ?? ''}`, owner, repo);
+    // Feed GitHub's already-collapsed "latest review per reviewer" into our
+    // shared review-status derivation, plus the outstanding request count.
+    const reviews: GitHubReview[] = (node.latestReviews?.nodes ?? [])
+      .filter((r): r is { state: string; author: { login: string } | null } => !!r)
+      .map((r) => ({
+        id: 0,
+        state: r.state as GitHubReview['state'],
+        submitted_at: null,
+        user: r.author ? { login: r.author.login } : null,
+      }));
+    const requestedCount = node.reviewRequests?.totalCount ?? 0;
+    const requested = Array.from({ length: requestedCount }, () => ({ login: '' }));
+    const review = deriveReviewStatus(reviews, requested, []);
+
+    const commit = node.commits?.nodes?.[0]?.commit;
+    const closes = (node.closingIssuesReferences?.nodes ?? [])
+      .filter((i): i is { number: number; url: string } => !!i)
+      .map((i) => ({ number: i.number, url: i.url }));
+
     return {
       owner,
       repo,
-      number: pr.number,
-      title: pr.title,
-      html_url: pr.html_url,
-      author: pr.user?.login ?? 'unknown',
-      isBot: isBotAuthor(pr.user),
-      isDraft: pr.draft,
-      createdAt: pr.created_at,
-      updatedAt: pr.updated_at,
-      headSha: pr.head.sha,
-      labels: (pr.labels ?? []).map((l) => l.name),
-      ci: 'unknown',
-      // Seed review state from what the list already told us (requested reviewers),
-      // then refine once the reviews endpoint is fetched during enrichment.
-      reviewStatus:
-        (pr.requested_reviewers?.length ?? 0) + (pr.requested_teams?.length ?? 0) > 0
-          ? 'requested'
-          : 'none',
-      hasReviewer:
-        (pr.requested_reviewers?.length ?? 0) + (pr.requested_teams?.length ?? 0) > 0,
-      reviewerCount:
-        (pr.requested_reviewers?.length ?? 0) + (pr.requested_teams?.length ?? 0),
+      number: node.number,
+      title: node.title,
+      html_url: node.url,
+      author: node.author?.login ?? 'unknown',
+      isBot: isBotAuthor(
+        node.author ? { login: node.author.login, type: node.author.__typename } : null,
+      ),
+      isDraft: node.isDraft,
+      createdAt: node.createdAt,
+      updatedAt: node.updatedAt,
+      headSha: commit?.oid ?? '',
+      labels: (node.labels?.nodes ?? []).map((l) => l.name),
+      ci: mapRollupState(commit?.statusCheckRollup?.state),
+      reviewStatus: review.status,
+      hasReviewer: review.hasReviewer,
+      reviewerCount: review.reviewerCount,
       closesIssues: closes,
-      note: null,
-      loading: true,
+      note: notesByKey.get(noteKey(owner, repo, node.number)) ?? null,
+      loading: false,
     };
   }
 
-  /** Fetch and derive the review state for one PR. Returns base state on failure. */
-  async enrichReviews(
-    owner: string,
-    repo: string,
-    pr: GitHubPullListItem,
-    token: string,
-  ): Promise<Pick<DashboardPr, 'reviewStatus' | 'hasReviewer' | 'reviewerCount'>> {
-    try {
-      const reviews = await this.getJson<GitHubReview[]>(
-        `${this.base}/repos/${owner}/${repo}/pulls/${pr.number}/reviews?per_page=100`,
-        token,
+  private async graphql<T>(query: string, variables: unknown, token: string): Promise<T> {
+    const res = await fetch(this.endpoint, {
+      method: 'POST',
+      headers: { Authorization: `bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, variables }),
+    });
+    if (!res.ok) {
+      throw new Error(
+        res.status === 401
+          ? 'GitHub rejected the token (401). Check it has read access to the org.'
+          : `GitHub GraphQL request failed: ${res.status}`,
       );
-      const summary = deriveReviewStatus(reviews, pr.requested_reviewers, pr.requested_teams);
-      return {
-        reviewStatus: summary.status,
-        hasReviewer: summary.hasReviewer,
-        reviewerCount: summary.reviewerCount,
-      };
-    } catch {
-      // On failure, fall back to what the list already told us (requested reviewers).
-      const base = this.toBaseRow(owner, repo, pr);
-      return {
-        reviewStatus: base.reviewStatus,
-        hasReviewer: base.hasReviewer,
-        reviewerCount: base.reviewerCount,
-      };
     }
-  }
-
-  /** Read-only CI roll-up for a commit's check runs. */
-  async ciForSha(owner: string, repo: string, sha: string, token: string): Promise<CiStatus> {
-    try {
-      const checks = await this.getJson<GitHubCheckRunsResponse>(
-        `${this.base}/repos/${owner}/${repo}/commits/${sha}/check-runs`,
-        token,
-      );
-      return this.aggregateCheckRuns(checks);
-    } catch {
-      return 'unknown';
-    }
-  }
-
-  private aggregateCheckRuns(checks: GitHubCheckRunsResponse): CiStatus {
-    const runs = checks?.check_runs ?? [];
-    if (runs.length === 0) return 'unknown';
-    if (runs.some((c) => c.conclusion === 'failure' || c.conclusion === 'timed_out')) return 'failure';
-    if (runs.some((c) => c.status === 'in_progress' || c.status === 'queued')) return 'pending';
-    if (runs.every((c) => ['success', 'skipped', 'neutral'].includes(c.conclusion ?? ''))) return 'success';
-    return 'unknown';
-  }
-
-  private parseRepoUrl(url: string): { owner: string | null; repo: string | null } {
-    const parts = url.split('/');
-    const repo = parts.pop() ?? null;
-    const owner = parts.pop() ?? null;
-    return { owner, repo };
+    const body = (await res.json()) as { data?: T; errors?: { message: string }[] };
+    if (body.errors?.length) throw new Error(body.errors[0].message);
+    if (!body.data) throw new Error('GitHub GraphQL returned no data.');
+    return body.data;
   }
 }

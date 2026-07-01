@@ -1,10 +1,4 @@
-import {
-  deriveReviewStatus,
-  formatNoteTitle,
-  isBotAuthor,
-  noteKey,
-  parseNoteTitle,
-} from './pr-derive';
+import { deriveReviewStatus, isBotAuthor, mapRollupState, noteKey } from './pr-derive';
 import { GitHubReview } from '../models/pull-request.model';
 
 function review(
@@ -120,30 +114,21 @@ describe('deriveReviewStatus', () => {
   });
 });
 
-describe('note key helpers', () => {
-  it('builds a stable key and title', () => {
+describe('mapRollupState', () => {
+  it('maps GraphQL rollup states to CI status', () => {
+    expect(mapRollupState('SUCCESS')).toBe('success');
+    expect(mapRollupState('FAILURE')).toBe('failure');
+    expect(mapRollupState('ERROR')).toBe('failure');
+    expect(mapRollupState('PENDING')).toBe('pending');
+    expect(mapRollupState('EXPECTED')).toBe('pending');
+    expect(mapRollupState(null)).toBe('unknown');
+    expect(mapRollupState(undefined)).toBe('unknown');
+    expect(mapRollupState('WHATEVER')).toBe('unknown');
+  });
+});
+
+describe('noteKey', () => {
+  it('builds a stable per-PR key', () => {
     expect(noteKey('simp', 'pupmod-simp-nfs', 42)).toBe('simp/pupmod-simp-nfs#42');
-    expect(formatNoteTitle('simp', 'pupmod-simp-nfs', 42)).toBe(
-      'note: simp/pupmod-simp-nfs#42',
-    );
-  });
-
-  it('round-trips title -> key', () => {
-    const parsed = parseNoteTitle('note: simp/pupmod-simp-nfs#42');
-    expect(parsed).toEqual({
-      owner: 'simp',
-      repo: 'pupmod-simp-nfs',
-      number: 42,
-      key: 'simp/pupmod-simp-nfs#42',
-    });
-  });
-
-  it('tolerates missing space after the colon', () => {
-    expect(parseNoteTitle('note:simp/x#7')?.key).toBe('simp/x#7');
-  });
-
-  it('returns null for non-note titles', () => {
-    expect(parseNoteTitle('Cleanup for 8.0.0 release')).toBeNull();
-    expect(parseNoteTitle('note: not-a-key')).toBeNull();
   });
 });

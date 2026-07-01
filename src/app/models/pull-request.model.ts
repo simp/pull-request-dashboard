@@ -15,80 +15,10 @@ export interface GitHubTeam {
   slug: string;
 }
 
-export interface GitHubLabel {
-  id: number;
-  node_id: string;
-  url: string;
-  name: string;
-  color: string;
-  description: string | null;
-  default: boolean;
-}
-
-export interface CheckRun {
-  id: number;
-  name: string;
-  status: 'queued' | 'in_progress' | 'completed';
-  conclusion:
-    | 'success'
-    | 'failure'
-    | 'neutral'
-    | 'cancelled'
-    | 'skipped'
-    | 'timed_out'
-    | 'action_required'
-    | null;
-  html_url: string;
-}
-
-export interface GitHubCheckRunsResponse {
-  total_count: number;
-  check_runs: CheckRun[];
-}
-
-// --- Search (used to discover which repos have open PRs) ---
-
-export interface GitHubIssueSearchItem {
-  id: number;
-  number: number;
-  title: string;
-  html_url: string;
-  repository_url: string;
-  user: GitHubUser;
-  created_at: string;
-  labels: GitHubLabel[];
-}
-
-export interface GitHubSearchIssuesResponse {
-  total_count: number;
-  incomplete_results: boolean;
-  items: GitHubIssueSearchItem[];
-}
-
 /**
- * A row from GET /repos/{owner}/{repo}/pulls (list open PRs). The list response
- * already carries `draft`, `head.sha`, `body`, `user`, `labels`, and the
- * requested reviewers/teams — so one list call per repo covers bot detection,
- * closing-issue parsing, and the "reviewer requested?" signal without any
- * per-PR detail GET. Only reviews + check-runs need a further fetch.
+ * A PR review, as used by the review-status derivation. Populated from GraphQL
+ * `latestReviews` (already one entry per reviewer).
  */
-export interface GitHubPullListItem {
-  number: number;
-  title: string;
-  body: string | null;
-  html_url: string;
-  draft: boolean;
-  state: string;
-  created_at: string;
-  updated_at: string;
-  user: GitHubUser | null;
-  labels: GitHubLabel[];
-  head: { sha: string };
-  requested_reviewers: GitHubUser[] | null;
-  requested_teams: GitHubTeam[] | null;
-}
-
-/** A row from GET /repos/{owner}/{repo}/pulls/{n}/reviews. */
 export interface GitHubReview {
   id: number;
   state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED' | 'PENDING';
@@ -96,50 +26,26 @@ export interface GitHubReview {
   submitted_at: string | null;
 }
 
-// --- Notes (stored as GitHub Issues in the dashboard's own repo) ---
+// --- Notes (stored as a single notes.json file in the dashboard's repo) ---
 
-/** A GitHub issue as returned by GET /repos/{o}/{r}/issues. */
-export interface GitHubIssue {
-  number: number;
-  title: string;
-  html_url: string;
-  body: string | null;
-  comments: number;
-  user: GitHubUser | null;
-  created_at: string;
-  /** Present on issues; pull requests share the endpoint, so this flags them out. */
-  pull_request?: unknown;
-}
-
-export interface GitHubIssueComment {
-  id: number;
+/** A quick, shared note attached to one PR. One note per PR; editable + deletable. */
+export interface PrNote {
   body: string;
-  html_url: string;
-  user: GitHubUser | null;
-  created_at: string;
-}
-
-/** Lightweight pointer to a PR's note thread, attached to each dashboard row. */
-export interface PrNoteRef {
-  issueNumber: number;
-  issueUrl: string;
-  /** Total notes = issue body (1) + comments. */
-  noteCount: number;
-}
-
-/** One note within a thread (the issue body counts as the first note). */
-export interface NoteEntry {
+  /** Login of whoever last wrote it. */
   author: string;
-  body: string;
-  createdAt: string;
-  url: string;
+  /** ISO timestamp of the last edit. */
+  updatedAt: string;
 }
 
-/** A fully-loaded note thread for one PR. */
-export interface PrNoteThread {
-  issueNumber: number;
-  issueUrl: string;
-  entries: NoteEntry[];
+/** Shape of the notes.json file: PR key ("owner/repo#N") -> note. */
+export interface NotesFile {
+  notes: Record<string, PrNote>;
+}
+
+/** An issue a PR will auto-close (from GitHub's own closing references). */
+export interface ClosingIssueRef {
+  number: number;
+  url: string;
 }
 
 /** One fully-derived PR row shown in the dashboard table. */
@@ -160,8 +66,9 @@ export interface DashboardPr {
   reviewStatus: ReviewStatus;
   hasReviewer: boolean;
   reviewerCount: number;
-  closesIssues: number[];
-  note: PrNoteRef | null;
-  /** True while reviews + CI are still being fetched for this row. */
+  closesIssues: ClosingIssueRef[];
+  note: PrNote | null;
+  /** True while a row is still being enriched (unused with the GraphQL path,
+   * which returns fully-formed rows; kept for template compatibility). */
   loading: boolean;
 }
