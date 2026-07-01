@@ -1,4 +1,4 @@
-import { deriveReviewStatus, isBotAuthor, mapRollupState, noteKey } from './pr-derive';
+import { deriveReviewStatus, isBotAuthor, noteKey } from './pr-derive';
 import { GitHubReview } from '../models/pull-request.model';
 
 function review(
@@ -111,19 +111,6 @@ describe('deriveReviewStatus', () => {
     const r = deriveReviewStatus([review(null, 'APPROVED')], [], []);
     expect(r.status).toBe('none');
     expect(r.reviewerCount).toBe(0);
-  });
-});
-
-describe('mapRollupState', () => {
-  it('maps GraphQL rollup states to CI status', () => {
-    expect(mapRollupState('SUCCESS')).toBe('success');
-    expect(mapRollupState('FAILURE')).toBe('failure');
-    expect(mapRollupState('ERROR')).toBe('failure');
-    expect(mapRollupState('PENDING')).toBe('pending');
-    expect(mapRollupState('EXPECTED')).toBe('pending');
-    expect(mapRollupState(null)).toBe('unknown');
-    expect(mapRollupState(undefined)).toBe('unknown');
-    expect(mapRollupState('WHATEVER')).toBe('unknown');
   });
 });
 

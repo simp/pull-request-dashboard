@@ -15,10 +15,72 @@ export interface GitHubTeam {
   slug: string;
 }
 
+export interface GitHubLabel {
+  name: string;
+}
+
+export interface CheckRun {
+  id: number;
+  name: string;
+  status: 'queued' | 'in_progress' | 'completed';
+  conclusion:
+    | 'success'
+    | 'failure'
+    | 'neutral'
+    | 'cancelled'
+    | 'skipped'
+    | 'timed_out'
+    | 'action_required'
+    | null;
+  html_url: string;
+}
+
+export interface GitHubCheckRunsResponse {
+  total_count: number;
+  check_runs: CheckRun[];
+}
+
+// --- Search (used to discover which repos have open PRs) ---
+
+export interface GitHubIssueSearchItem {
+  id: number;
+  number: number;
+  title: string;
+  html_url: string;
+  repository_url: string;
+  user: GitHubUser;
+  created_at: string;
+  labels: GitHubLabel[];
+}
+
+export interface GitHubSearchIssuesResponse {
+  total_count: number;
+  incomplete_results: boolean;
+  items: GitHubIssueSearchItem[];
+}
+
 /**
- * A PR review, as used by the review-status derivation. Populated from GraphQL
- * `latestReviews` (already one entry per reviewer).
+ * A row from GET /repos/{owner}/{repo}/pulls (list open PRs). The list response
+ * carries draft/head.sha/body/user/labels + requested reviewers/teams, so one
+ * list call per repo covers bot detection, closing-issue parsing, and the
+ * "reviewer requested?" signal. Only reviews + check-runs need a further fetch.
  */
+export interface GitHubPullListItem {
+  number: number;
+  title: string;
+  body: string | null;
+  html_url: string;
+  draft: boolean;
+  created_at: string;
+  updated_at: string;
+  user: GitHubUser | null;
+  labels: GitHubLabel[];
+  head: { sha: string };
+  requested_reviewers: GitHubUser[] | null;
+  requested_teams: GitHubTeam[] | null;
+}
+
+/** A row from GET /repos/{owner}/{repo}/pulls/{n}/reviews. */
 export interface GitHubReview {
   id: number;
   state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED' | 'PENDING';
@@ -78,7 +140,6 @@ export interface DashboardPr {
   closesIssues: ClosingIssueRef[];
   note: PrNote | null;
   pin: PrPin | null;
-  /** True while a row is still being enriched (unused with the GraphQL path,
-   * which returns fully-formed rows; kept for template compatibility). */
+  /** True while this row's reviews + CI are still being fetched. */
   loading: boolean;
 }

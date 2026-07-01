@@ -3,26 +3,7 @@
  * fields. Kept free of Angular/HTTP so they can be unit-tested in isolation.
  */
 
-import { CiStatus, GitHubReview, GitHubTeam, GitHubUser, ReviewStatus } from '../models/pull-request.model';
-
-/**
- * Map GraphQL `statusCheckRollup.state` to our CI status. The rollup folds
- * check-runs + commit statuses into one value, so no per-PR CI call is needed.
- */
-export function mapRollupState(state: string | null | undefined): CiStatus {
-  switch (state) {
-    case 'SUCCESS':
-      return 'success';
-    case 'FAILURE':
-    case 'ERROR':
-      return 'failure';
-    case 'PENDING':
-    case 'EXPECTED':
-      return 'pending';
-    default:
-      return 'unknown';
-  }
-}
+import { GitHubReview, GitHubTeam, GitHubUser, ReviewStatus } from '../models/pull-request.model';
 
 /** Bot logins we collapse behind the "show bots" toggle by default. */
 const BOT_LOGIN_RE = /^(?:dependabot|renovate|renovate-bot|github-actions|mergify|codecov)(?:\[bot\])?$/i;
