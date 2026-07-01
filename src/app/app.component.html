@@ -103,6 +103,16 @@
         </div>
       }
 
+      <!-- Cached snapshot notice -->
+      @if (cachedAt() && !isLoading()) {
+        <div class="flex items-center gap-3 px-4 py-3 rounded-lg bg-ghost border border-edge text-ink-2 text-sm">
+          <svg class="w-4 h-4 shrink-0 text-ink-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/><path stroke-linecap="round" d="M12 7v5l3 2"/>
+          </svg>
+          <span>Showing a saved snapshot from {{ cachedAt() | date: 'medium' }}. Enter a token and Scan to refresh.</span>
+        </div>
+      }
+
       <!-- Progress -->
       @if (isLoading()) {
         <div class="flex items-center gap-3 px-4 py-3 rounded-lg bg-ghost border border-edge text-ink-2 text-sm">

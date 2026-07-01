@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { GitHubSearchService } from './github-search.service';
+import { HttpCacheService } from './http-cache.service';
 import { parseClosingIssueRefs } from './issue-links';
 import { deriveReviewStatus, isBotAuthor, noteKey } from './pr-derive';
 import {
@@ -35,15 +36,14 @@ export interface RepoDiscovery {
 export class PrListService {
   private readonly base = 'https://api.github.com';
   private search = inject(GitHubSearchService);
+  private cache = inject(HttpCacheService);
 
-  private headers(token: string): HeadersInit {
-    return { Accept: 'application/vnd.github+json', Authorization: `token ${token}` };
-  }
-
+  /** Cached, conditional (ETag) GET — unchanged data returns free of rate limit. */
   private async getJson<T>(url: string, token: string): Promise<T> {
-    const res = await fetch(url, { headers: this.headers(token) });
-    if (!res.ok) throw new Error(`GET ${url} failed: ${res.status}`);
-    return (await res.json()) as T;
+    return this.cache.getJson<T>(url, {
+      Accept: 'application/vnd.github+json',
+      Authorization: `token ${token}`,
+    });
   }
 
   /** Find every repo in the org that has an open PR, via the search API. */

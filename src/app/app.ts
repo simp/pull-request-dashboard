@@ -1,20 +1,29 @@
 import { ChangeDetectionStrategy, Component, signal, computed, inject, effect } from '@angular/core';
-import { DOCUMENT } from '@angular/common';
+import { DOCUMENT, DatePipe } from '@angular/common';
 import { SearchFormComponent } from './components/search-form/search-form.component';
 import { PrListComponent, NoteChange, PinChange } from './components/pr-list/pr-list.component';
 import { getSourceRepositoryUrl } from './config/source-repository-url';
 import { SessionStorageService, SESSION_KEYS } from './services/session-storage.service';
 import { PrListService } from './services/pr-list.service';
 import { NotesService } from './services/notes.service';
+import { HttpCacheService } from './services/http-cache.service';
 import { noteKey } from './services/pr-derive';
 import { DashboardPr, GitHubPullListItem } from './models/pull-request.model';
 
 const DEFAULT_NOTES_REPO = 'simp/pull-request-dashboard';
 const BATCH = 8;
+/** localStorage key for the last scan snapshot (shown instantly on reload). */
+const SNAPSHOT_KEY = 'pr-scan-snapshot-v1';
+
+interface ScanSnapshot {
+  org: string;
+  at: string;
+  prs: DashboardPr[];
+}
 
 @Component({
   selector: 'app-root',
-  imports: [SearchFormComponent, PrListComponent],
+  imports: [SearchFormComponent, PrListComponent, DatePipe],
   templateUrl: './app.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -23,6 +32,7 @@ export class App {
   private storage = inject(SessionStorageService);
   private prService = inject(PrListService);
   private notesService = inject(NotesService);
+  private httpCache = inject(HttpCacheService);
   private doc = inject(DOCUMENT);
 
   // --- STATE SIGNALS ---
@@ -38,10 +48,13 @@ export class App {
   notesAvailable = signal<boolean>(false);
   notesReason = signal<string | null>(null);
   searchWarning = signal<string | null>(null);
+  /** When set, the shown rows came from a saved snapshot, not a live scan. */
+  cachedAt = signal<string | null>(null);
 
   formValid = computed(() => this.organization().trim() !== '' && this.token().trim() !== '');
 
   constructor() {
+    this.restoreSnapshot();
     effect(() => {
       if (this.darkMode()) {
         this.doc.documentElement.classList.add('dark');
@@ -87,6 +100,7 @@ export class App {
     this.isLoading.set(true);
     this.error.set(null);
     this.searchWarning.set(null);
+    this.cachedAt.set(null); // a live scan supersedes the snapshot
     this.prs.set([]);
     this.searched.set(true);
 
@@ -154,10 +168,38 @@ export class App {
         );
         this.progress.update((p) => ({ ...p, done: Math.min(p.done + batch.length, p.total) }));
       }
+
+      this.saveSnapshot(org);
     } catch (e: unknown) {
       this.error.set(e instanceof Error ? e.message : 'An unknown error occurred.');
     } finally {
       this.isLoading.set(false);
+      this.httpCache.flush(); // persist any ETags gathered this scan
+    }
+  }
+
+  /** Save the current rows so a reload can show them instantly. */
+  private saveSnapshot(org: string): void {
+    try {
+      const snapshot: ScanSnapshot = { org, at: new Date().toISOString(), prs: this.prs() };
+      localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snapshot));
+    } catch {
+      /* over quota / unavailable — skip snapshot */
+    }
+  }
+
+  /** On load, show the last scan's rows (for the current org) until a rescan. */
+  private restoreSnapshot(): void {
+    try {
+      const raw = localStorage.getItem(SNAPSHOT_KEY);
+      if (!raw) return;
+      const snapshot = JSON.parse(raw) as ScanSnapshot;
+      if (snapshot.org !== this.organization() || !Array.isArray(snapshot.prs)) return;
+      this.prs.set(snapshot.prs);
+      this.searched.set(true);
+      this.cachedAt.set(snapshot.at);
+    } catch {
+      /* corrupt snapshot — ignore */
     }
   }
 

@@ -73,10 +73,22 @@ npm run lint           # lint TS + HTML
 `.github/workflows/pages-deploy.yml` builds and publishes to GitHub Pages on push to `main`.
 The site is fully static; no secrets are stored — each viewer supplies their own token.
 
+## Efficiency
+
+PR data is read over the REST API (the GraphQL endpoint has no CORS support, so it can't be
+called from a browser-only app). To keep the request count down:
+
+- **Conditional requests (ETags):** every GET is revalidated with `If-None-Match`; unchanged data
+  comes back as `304 Not Modified`, which does **not** count against the REST rate limit. ETags are
+  persisted in localStorage, so the savings survive reloads.
+- **Snapshot on load:** the last scan's rows are cached in localStorage and shown instantly on
+  reload (with a "saved snapshot" banner) until you Scan to refresh.
+
 ## Architecture
 
-- `services/pr-list.service.ts` — read-only GitHub GraphQL client: one paginated `search` query
-  returns every open PR fully formed (CI rollup, reviews, closing issues, author/bot).
+- `services/pr-list.service.ts` — read-only GitHub REST client: discovers repos with open PRs,
+  lists each repo's PRs, and enriches them with review state + CI.
+- `services/http-cache.service.ts` — ETag conditional-GET cache (rate-limit-free `304`s).
 - `services/notes.service.ts` — reads/writes the shared `notes.json` via the Contents API.
 - `services/pr-derive.ts` — pure helpers (bot detection, review-status roll-up, CI-rollup mapping,
   note key), unit-tested.
