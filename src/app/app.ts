@@ -1,0 +1,188 @@
+import { ChangeDetectionStrategy, Component, signal, computed, inject, effect } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import { SearchFormComponent } from './components/search-form/search-form.component';
+import { PrListComponent, NoteChange } from './components/pr-list/pr-list.component';
+import { getSourceRepositoryUrl } from './config/source-repository-url';
+import { SessionStorageService, SESSION_KEYS } from './services/session-storage.service';
+import { PrListService } from './services/pr-list.service';
+import { NotesService } from './services/notes.service';
+import { noteKey } from './services/pr-derive';
+import { DashboardPr, GitHubPullListItem } from './models/pull-request.model';
+
+const DEFAULT_NOTES_REPO = 'simp/pull-request-dashboard';
+const BATCH = 8;
+
+@Component({
+  selector: 'app-root',
+  imports: [SearchFormComponent, PrListComponent],
+  templateUrl: './app.component.html',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class App {
+  readonly sourceRepositoryUrl = getSourceRepositoryUrl();
+  private storage = inject(SessionStorageService);
+  private prService = inject(PrListService);
+  private notesService = inject(NotesService);
+  private doc = inject(DOCUMENT);
+
+  // --- STATE SIGNALS ---
+  organization = signal<string>(this.storage.get(SESSION_KEYS.organization) || 'simp');
+  token = signal<string>(this.storage.get(SESSION_KEYS.token));
+  notesRepo = signal<string>(this.storage.get(SESSION_KEYS.notesRepo) || DEFAULT_NOTES_REPO);
+  darkMode = signal<boolean>(this.getInitialDarkMode());
+  prs = signal<DashboardPr[]>([]);
+  isLoading = signal<boolean>(false);
+  error = signal<string | null>(null);
+  searched = signal<boolean>(false);
+  progress = signal<{ phase: string; done: number; total: number }>({ phase: '', done: 0, total: 0 });
+  notesAvailable = signal<boolean>(false);
+  notesReason = signal<string | null>(null);
+  searchWarning = signal<string | null>(null);
+
+  formValid = computed(() => this.organization().trim() !== '' && this.token().trim() !== '');
+
+  constructor() {
+    effect(() => {
+      if (this.darkMode()) {
+        this.doc.documentElement.classList.add('dark');
+      } else {
+        this.doc.documentElement.classList.remove('dark');
+      }
+    });
+  }
+
+  private getInitialDarkMode(): boolean {
+    try {
+      const stored = localStorage.getItem('theme');
+      if (stored) return stored === 'dark';
+    } catch {
+      /* storage unavailable */
+    }
+    try {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches;
+      }
+    } catch {
+      /* matchMedia unavailable */
+    }
+    return false;
+  }
+
+  toggleDarkMode(): void {
+    const next = !this.darkMode();
+    this.darkMode.set(next);
+    try {
+      localStorage.setItem('theme', next ? 'dark' : 'light');
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  // --- SCAN ORCHESTRATION ---
+  async scan(): Promise<void> {
+    if (!this.formValid()) {
+      this.error.set('Organization and Personal Access Token are required.');
+      return;
+    }
+    this.isLoading.set(true);
+    this.error.set(null);
+    this.searchWarning.set(null);
+    this.prs.set([]);
+    this.searched.set(true);
+
+    const org = this.organization().trim();
+    const token = this.token().trim();
+    const notesRepo = (this.notesRepo().trim() || DEFAULT_NOTES_REPO);
+    this.organization.set(org);
+    this.token.set(token);
+    this.notesRepo.set(notesRepo);
+    this.storage.set(SESSION_KEYS.organization, org);
+    this.storage.set(SESSION_KEYS.token, token);
+    this.storage.set(SESSION_KEYS.notesRepo, notesRepo);
+
+    try {
+      // Discover repos with open PRs + load all note threads, in parallel.
+      this.progress.set({ phase: 'Discovering repositories', done: 0, total: 0 });
+      const [discovery, notes] = await Promise.all([
+        this.prService.discoverReposWithOpenPrs(org, token),
+        this.notesService.loadAll(notesRepo, token),
+      ]);
+      this.notesAvailable.set(notes.available);
+      this.notesReason.set(notes.reason ?? null);
+      if (discovery.incomplete) {
+        this.searchWarning.set(
+          'The org has more than 1000 open PRs — GitHub search is capped, so some may be missing.',
+        );
+      }
+
+      // Phase 1: list open PRs per repo → seed base rows (fast, no per-PR calls).
+      this.progress.set({ phase: 'Listing pull requests', done: 0, total: discovery.repos.length });
+      const rows: DashboardPr[] = [];
+      const rawByKey = new Map<string, GitHubPullListItem>();
+      for (let i = 0; i < discovery.repos.length; i += BATCH) {
+        const batch = discovery.repos.slice(i, i + BATCH);
+        const lists = await Promise.all(
+          batch.map(async (r) => ({
+            r,
+            pulls: await this.prService.listOpenPulls(r.owner, r.repo, token).catch(() => []),
+          })),
+        );
+        for (const { r, pulls } of lists) {
+          for (const pull of pulls) {
+            const row = this.prService.toBaseRow(r.owner, r.repo, pull);
+            const key = noteKey(r.owner, r.repo, pull.number);
+            row.note = notes.byKey.get(key) ?? null;
+            rawByKey.set(key, pull);
+            rows.push(row);
+          }
+        }
+        this.prs.set([...rows]);
+        this.progress.update((p) => ({ ...p, done: Math.min(p.done + batch.length, p.total) }));
+      }
+
+      // Phase 2: enrich each PR with review state + CI.
+      this.progress.set({ phase: 'Fetching CI & reviews', done: 0, total: rows.length });
+      for (let i = 0; i < rows.length; i += BATCH) {
+        const batch = rows.slice(i, i + BATCH);
+        await Promise.all(
+          batch.map(async (row) => {
+            const raw = rawByKey.get(noteKey(row.owner, row.repo, row.number));
+            const [review, ci] = await Promise.all([
+              raw
+                ? this.prService.enrichReviews(row.owner, row.repo, raw, token)
+                : Promise.resolve(null),
+              this.prService.ciForSha(row.owner, row.repo, row.headSha, token),
+            ]);
+            this.patchRow(row.owner, row.repo, row.number, {
+              ci,
+              loading: false,
+              ...(review ?? {}),
+            });
+          }),
+        );
+        this.progress.update((p) => ({ ...p, done: Math.min(p.done + batch.length, p.total) }));
+      }
+    } catch (e: unknown) {
+      this.error.set(e instanceof Error ? e.message : 'An unknown error occurred.');
+    } finally {
+      this.isLoading.set(false);
+    }
+  }
+
+  private patchRow(
+    owner: string,
+    repo: string,
+    number: number,
+    patch: Partial<DashboardPr>,
+  ): void {
+    this.prs.update((rows) =>
+      rows.map((p) =>
+        p.owner === owner && p.repo === repo && p.number === number ? { ...p, ...patch } : p,
+      ),
+    );
+  }
+
+  onNoteChange(change: NoteChange): void {
+    this.patchRow(change.owner, change.repo, change.number, { note: change.ref });
+  }
+}

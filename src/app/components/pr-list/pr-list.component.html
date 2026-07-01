@@ -1,0 +1,169 @@
+<div class="space-y-4">
+
+  <!-- Summary -->
+  <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+    <span class="text-ink-2">
+      <strong class="text-ink font-semibold">{{ summary().human }}</strong> open human PR{{ summary().human === 1 ? '' : 's' }}
+    </span>
+    <span class="text-rose-500">
+      <strong class="font-semibold">{{ summary().failing }}</strong> failing CI
+    </span>
+    <span class="text-amber-500">
+      <strong class="font-semibold">{{ summary().noReviewer }}</strong> without a reviewer
+    </span>
+    @if (botCount() > 0) {
+      <span class="text-ink-3">{{ botCount() }} bot PR{{ botCount() === 1 ? '' : 's' }} hidden by default</span>
+    }
+  </div>
+
+  <!-- Toolbar -->
+  <div class="rounded-lg border border-edge bg-panel p-3 flex flex-wrap items-center gap-3">
+    <input
+      type="search"
+      [value]="search()"
+      (input)="onSearch($event)"
+      placeholder="Filter by repo, title, or author…"
+      aria-label="Filter pull requests"
+      class="flex-1 min-w-48 bg-ghost border border-edge rounded-md px-3 py-1.5 text-sm text-ink placeholder:text-ink-3 focus:ring-2 focus:ring-accent focus:outline-none"
+    />
+
+    <label class="flex items-center gap-2 text-sm text-ink-2">
+      CI
+      <select
+        (change)="onCiFilter($event)"
+        class="bg-ghost border border-edge rounded-md px-2 py-1.5 text-sm text-ink focus:ring-2 focus:ring-accent focus:outline-none"
+      >
+        <option value="all">All</option>
+        <option value="failure">Failing</option>
+        <option value="pending">Running</option>
+        <option value="success">Passing</option>
+        <option value="unknown">No CI</option>
+      </select>
+    </label>
+
+    <label class="flex items-center gap-2 text-sm text-ink-2">
+      Reviewer
+      <select
+        (change)="onReviewerFilter($event)"
+        class="bg-ghost border border-edge rounded-md px-2 py-1.5 text-sm text-ink focus:ring-2 focus:ring-accent focus:outline-none"
+      >
+        <option value="all">Any</option>
+        <option value="none">None</option>
+        <option value="reviewed">Has reviewer</option>
+      </select>
+    </label>
+
+    <label class="flex items-center gap-2 text-sm text-ink-2">
+      Notes
+      <select
+        (change)="onNoteFilter($event)"
+        class="bg-ghost border border-edge rounded-md px-2 py-1.5 text-sm text-ink focus:ring-2 focus:ring-accent focus:outline-none"
+      >
+        <option value="all">All</option>
+        <option value="with">With notes</option>
+        <option value="without">Without notes</option>
+      </select>
+    </label>
+
+    <label class="flex items-center gap-2 text-sm text-ink-2">
+      Sort
+      <select
+        (change)="onSort($event)"
+        class="bg-ghost border border-edge rounded-md px-2 py-1.5 text-sm text-ink focus:ring-2 focus:ring-accent focus:outline-none"
+      >
+        <option value="updated">Recently updated</option>
+        <option value="created">Newest</option>
+        <option value="repo">Repository</option>
+      </select>
+    </label>
+
+    <label class="flex items-center gap-2 text-sm text-ink-2 cursor-pointer">
+      <input type="checkbox" [checked]="showBots()" (change)="showBots.set(!showBots())" class="accent-accent" />
+      Show bots
+    </label>
+
+    <label class="flex items-center gap-2 text-sm text-ink-2 cursor-pointer">
+      <input type="checkbox" [checked]="hideDrafts()" (change)="hideDrafts.set(!hideDrafts())" class="accent-accent" />
+      Hide drafts
+    </label>
+  </div>
+
+  <!-- Count -->
+  <p class="text-xs text-ink-3">Showing {{ visible().length }} of {{ summary().total }} open PRs.</p>
+
+  <!-- Rows -->
+  <ul class="space-y-2">
+    @for (pr of visible(); track pr.owner + '/' + pr.repo + '#' + pr.number) {
+      <li class="rounded-lg border border-edge bg-panel p-4">
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+
+          <!-- Left: identity -->
+          <div class="min-w-0 space-y-1.5">
+            <div class="flex items-center gap-2 text-xs text-ink-3 font-mono">
+              <span class="truncate">{{ pr.repo }}</span>
+              <span>#{{ pr.number }}</span>
+              @if (pr.isDraft) {
+                <span class="px-1.5 py-0.5 rounded bg-ghost border border-edge text-ink-2">Draft</span>
+              }
+              @if (pr.isBot) {
+                <span class="px-1.5 py-0.5 rounded bg-ghost border border-edge text-ink-2">bot</span>
+              }
+            </div>
+            <a
+              [href]="pr.html_url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="block text-sm font-medium text-ink hover:text-accent break-words"
+            >{{ pr.title }}</a>
+            <p class="text-xs text-ink-3">by {{ pr.author }}</p>
+          </div>
+
+          <!-- Right: signals -->
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            @if (pr.loading) {
+              <span class="inline-flex items-center gap-1.5 text-xs text-ink-3">
+                <svg class="animate-spin w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+                  <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+                </svg>
+                enriching…
+              </span>
+            } @else {
+              <span class="px-2 py-1 rounded-md border text-xs font-medium" [class]="ciClass(pr.ci)">
+                {{ ciLabel(pr.ci) }}
+              </span>
+              <span class="px-2 py-1 rounded-md border text-xs font-medium" [class]="reviewClass(pr.reviewStatus)">
+                {{ reviewLabel(pr.reviewStatus) }}
+              </span>
+            }
+
+            @if (pr.closesIssues.length > 0) {
+              <a
+                [href]="issuesUrl(pr)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="px-2 py-1 rounded-md border border-violet-500/30 bg-violet-500/10 text-violet-500 text-xs font-medium"
+                [title]="'Closes issue(s): ' + pr.closesIssues.join(', ')"
+              >
+                Closes #{{ pr.closesIssues[0] }}@if (pr.closesIssues.length > 1) { <span>+{{ pr.closesIssues.length - 1 }}</span> }
+              </a>
+            } @else {
+              <span class="px-2 py-1 rounded-md border border-edge bg-ghost text-ink-3 text-xs">No linked issue</span>
+            }
+
+            <app-note-panel
+              [pr]="pr"
+              [notesRepo]="notesRepo()"
+              [token]="token()"
+              [notesAvailable]="notesAvailable()"
+              [notesReason]="notesReason()"
+              (noteChange)="onNoteChange(pr, $event)"
+            />
+          </div>
+        </div>
+      </li>
+    } @empty {
+      <li class="text-center py-16 text-ink-3 text-sm">No pull requests match the current filters.</li>
+    }
+  </ul>
+</div>
