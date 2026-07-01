@@ -1,3 +1,9 @@
 {
-  "notes": {}
+  "notes": {},
+  "pins": {
+    "simp/pupmod-simp-stunnel#153": {
+      "author": "hcaballero2",
+      "pinnedAt": "2026-07-01T16:42:39.354Z"
+    }
+  }
 }
